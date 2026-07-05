@@ -51,8 +51,8 @@ export type CommandDef = {
   color?: string;
   /** Hover description shown in the status area. */
   description?: string;
-  /** `"exit"` closes TUI after execution; `"stay"` keeps it open. */
-  mode: "exit" | "stay";
+  /** `"exit"` closes TUI after execution; `"stay"` keeps it open with output and Back; `"keep"` stays open, no output, shortcuts continue. */
+  mode: "exit" | "stay" | "keep";
   /** Single-key keyboard shortcut (e.g. `"l"`, `"v"`). Must be unique. */
   shortcut?: string;
 };
@@ -75,5 +75,5 @@ export type AppConfig = {
   commands: CommandDef[];
 };
 
-/** @brief Reserved shortcut that can never be assigned to a command. */
-export const RESERVED_SHORTCUTS = ["q"] as const;
+/** @brief Reserved shortcuts that can never be assigned to a command (single-key only). */
+export const RESERVED_SHORTCUTS = ["q", "b"] as const;

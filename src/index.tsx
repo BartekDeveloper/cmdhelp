@@ -18,8 +18,8 @@ import type { AppConfig, VariableDef } from "./types";
 /** @brief Application title displayed in the TUI border. */
 const TITLE = "CmdHelp";
 
-/** @brief Number of commands visible in the select without scrolling. */
-const VISIBLE_COMMANDS = 6;
+/** @brief Number of items visible in the select. Each item takes 2 rows with descriptions. */
+const SELECT_HEIGHT = 6;
 
 /** @brief Maximum content width to prevent stretching on ultra-wide terminals. */
 const MAX_WIDTH = 120;
@@ -29,8 +29,7 @@ const H_PADDING = 2;
 
 /** @brief Renderer instance — global, created at module level via top-level await. */
 const renderer = await createCliRenderer({
-  screenMode: "split-footer",
-  footerHeight: 16,
+  screenMode: "main-screen",
   maxFps: 60,
   enableMouseMovement: true,
   exitOnCtrlC: false,
@@ -51,8 +50,8 @@ const renderer = await createCliRenderer({
  *
  * @details
  * Extends the config's CommandDef with UI-specific fields like
- * `cmdColor` and `shortcut`. Exit is NOT included — it's rendered
- * separately as a fixed element below the select.
+ * `cmdColor` and `shortcut`. Exit and Back are NOT included —
+ * they're rendered separately as fixed elements below the select.
  */
 type MenuOption = {
   /** Display name in the menu (includes shortcut prefix). */
@@ -63,8 +62,8 @@ type MenuOption = {
   description: string;
   /** ANSI color name for output display. */
   cmdColor: string;
-  /** Execution mode: `"exit"` or `"stay"`. */
-  mode: "exit" | "stay";
+  /** Execution mode: `"exit"`, `"stay"`, or `"keep"`. */
+  mode: "exit" | "stay" | "keep";
   /** Single-key shortcut (e.g. `"l"`), or empty string if none. */
   shortcut: string;
 };
@@ -73,12 +72,7 @@ type MenuOption = {
  * @brief Build command menu options from the application configuration.
  *
  * @param config The loaded application configuration.
- * @return Array of `MenuOption` items (commands only, no Exit).
- *
- * @details
- * Converts each `CommandDef` from the config into a `MenuOption`.
- * Menu names include shortcut prefixes when available (e.g. `[l] List Directories`).
- * Exit is NOT included — it's rendered as a separate fixed element.
+ * @return Array of `MenuOption` items (commands only, no Exit/Back).
  */
 function buildMenuOptions(config: AppConfig): MenuOption[] {
   const options: MenuOption[] = [];
@@ -101,55 +95,44 @@ function buildMenuOptions(config: AppConfig): MenuOption[] {
 
 /**
  * @brief Execute a command menu option.
- *
- * @param menuOpt The menu option to execute.
- * @param resolvedVars Resolved variable map for substitution.
- * @param setLastAction State setter for last action display.
- * @param setCommandError State setter for error display.
- * @param setCommandOutput State setter for output display.
- * @param setOutputColor State setter for output color.
  */
 function executeMenuOption(
   menuOpt: MenuOption,
   resolvedVars: Record<string, string>,
   setLastAction: (v: string) => void,
-  setCommandError: (v: string) => void,
-  setCommandOutput: (v: string) => void,
-  setOutputColor: (v: string) => void,
+  setHoveredDesc: (v: string) => void,
+  setAppState: (v: "menu" | "viewing") => void,
+  setViewingOutput: (v: string) => void,
+  setViewingColor: (v: string) => void,
 ) {
   setLastAction(menuOpt.name);
 
   const result = executeCommand(menuOpt.value, resolvedVars);
 
   if (!result.ok) {
-    setCommandError(result.error);
-    setCommandOutput("");
+    setHoveredDesc(result.error);
     return;
   }
-
-  setCommandError("");
-  setCommandOutput(result.value);
-  setOutputColor(menuOpt.cmdColor);
 
   if (menuOpt.mode === "exit") {
     renderer.destroy();
     stdout.write(result.value);
     return;
   }
+
+  if (menuOpt.mode === "stay") {
+    setViewingOutput(result.value);
+    setViewingColor(menuOpt.cmdColor);
+    setAppState("viewing");
+    return;
+  }
+
+  if (menuOpt.mode === "keep") {
+    setHoveredDesc("done");
+    return;
+  }
 }
 
-/**
- * @brief Root React component for the CmdHelp TUI.
- *
- * @details
- * - Loads config via `useMemo(() => loadConfig(), [])`.
- * - Resolves all variables once at mount.
- * - Registers Ctrl+Q global quit handler and shortcut key handlers.
- * - Renders a `<select>` for commands + a fixed Exit button below it.
- * - Select shows 6 commands without scrolling.
- * - Exit is always visible at the bottom, outside the scrollable area.
- * - Width is responsive to terminal size with horizontal padding.
- */
 function App() {
   const config = useMemo(() => loadConfig(), []);
   const { width: termWidth } = useTerminalDimensions();
@@ -181,10 +164,12 @@ function App() {
   }, [menuOptions]);
 
   const [lastAction, setLastAction] = useState("");
-  const [hoveredDesc, setHoveredDesc] = useState("");
-  const [commandOutput, setCommandOutput] = useState("");
-  const [commandError, setCommandError] = useState("");
-  const [outputColor, setOutputColor] = useState("white");
+  const [hoveredDesc, setHoveredDesc] = useState(
+    () => menuOptions[0]?.description ?? "",
+  );
+  const [appState, setAppState] = useState<"menu" | "viewing">("menu");
+  const [viewingOutput, setViewingOutput] = useState("");
+  const [viewingColor, setViewingColor] = useState("white");
 
   const resolvedVarsRef = useRef(resolvedVars);
   resolvedVarsRef.current = resolvedVars;
@@ -197,12 +182,17 @@ function App() {
 
   const setLastActionRef = useRef(setLastAction);
   setLastActionRef.current = setLastAction;
-  const setCommandErrorRef = useRef(setCommandError);
-  setCommandErrorRef.current = setCommandError;
-  const setCommandOutputRef = useRef(setCommandOutput);
-  setCommandOutputRef.current = setCommandOutput;
-  const setOutputColorRef = useRef(setOutputColor);
-  setOutputColorRef.current = setOutputColor;
+  const setHoveredDescRef = useRef(setHoveredDesc);
+  setHoveredDescRef.current = setHoveredDesc;
+  const setAppStateRef = useRef(setAppState);
+  setAppStateRef.current = setAppState;
+  const setViewingOutputRef = useRef(setViewingOutput);
+  setViewingOutputRef.current = setViewingOutput;
+  const setViewingColorRef = useRef(setViewingColor);
+  setViewingColorRef.current = setViewingColor;
+
+  const appStateRef = useRef(appState);
+  appStateRef.current = appState;
 
   useEffect(() => {
     const handler = (key: {
@@ -216,13 +206,23 @@ function App() {
         return;
       }
 
-      if (key.ctrl || key.meta || key.shift) return;
-      if (key.name.length !== 1) return;
+      if (key.name === "b") {
+        if (appStateRef.current === "viewing") {
+          setAppStateRef.current("menu");
+        }
+        return;
+      }
 
-      if (key.name.toLowerCase() === "q") {
+      if (key.ctrl || key.meta || key.shift) return;
+
+      if (appStateRef.current === "viewing") return;
+
+      if (key.name === "q") {
         renderer.destroy();
         return;
       }
+
+      if (key.name.length !== 1) return;
 
       const sc = shortcutMapRef.current.get(key.name.toLowerCase());
       if (sc) {
@@ -230,9 +230,10 @@ function App() {
           sc,
           resolvedVarsRef.current,
           setLastActionRef.current,
-          setCommandErrorRef.current,
-          setCommandOutputRef.current,
-          setOutputColorRef.current,
+          setHoveredDescRef.current,
+          setAppStateRef.current,
+          setViewingOutputRef.current,
+          setViewingColorRef.current,
         );
       }
     };
@@ -252,16 +253,17 @@ function App() {
       menuOpt,
       resolvedVarsRef.current,
       setLastActionRef.current,
-      setCommandErrorRef.current,
-      setCommandOutputRef.current,
-      setOutputColorRef.current,
+      setHoveredDescRef.current,
+      setAppStateRef.current,
+      setViewingOutputRef.current,
+      setViewingColorRef.current,
     );
   }, []);
 
   const handleChange = useCallback((_i: number, _opt: unknown) => {
     const idx = (_i as number) ?? 0;
     const menuOpt = menuOptionsRef.current[idx];
-    setHoveredDesc(menuOpt?.description ?? "");
+    setHoveredDescRef.current(menuOpt?.description ?? "");
   }, []);
 
   const contentWidth = Math.min(termWidth - H_PADDING * 2, MAX_WIDTH);
@@ -269,10 +271,10 @@ function App() {
   return (
     <box
       alignItems="center"
-      justifyContent="center"
-      flexGrow={1}
+      position="absolute"
+      bottom={0}
       overflow="hidden"
-      marginTop={1}
+      marginBottom={1}
       paddingLeft={H_PADDING}
       paddingRight={H_PADDING}
     >
@@ -285,75 +287,88 @@ function App() {
         padding={1}
         width={contentWidth}
       >
-        <select
-          focused
-          flexGrow={1}
-          overflow="scroll"
-          height={VISIBLE_COMMANDS}
-          options={menuOptions.map((o: MenuOption) => ({
-            name: o.name,
-            value: o.value,
-            description: o.description,
-          }))}
-          onSelect={handleSelect}
-          onChange={handleChange}
-          showDescription={true}
-          showScrollIndicator={true}
-        />
+        {appState === "menu" && (
+          <select
+            focused
+            flexGrow={1}
+            overflow="scroll"
+            height={SELECT_HEIGHT * 2}
+            options={menuOptions.map((o: MenuOption) => ({
+              name: o.name,
+              value: o.value,
+              description: o.description,
+            }))}
+            onSelect={handleSelect}
+            onChange={handleChange}
+            showDescription={true}
+            showScrollIndicator={true}
+          />
+        )}
 
-        <box
-          marginTop={1}
-          borderStyle="single"
-          borderColor="red"
-          padding={0}
-          justifyContent="center"
-          onMouseDown={() => {
-            renderer.destroy();
-          }}
-        >
-          <text>
-            <span fg="red">[q] Exit</span>
-          </text>
-        </box>
-
-        <box
-          marginTop={1}
-          flexDirection="column"
-          borderStyle="single"
-          borderColor="#333"
-          padding={0}
-        >
-          {hoveredDesc ? (
-            <text>
-              <span fg="yellow">{hoveredDesc}</span>
-            </text>
-          ) : null}
-          {lastAction ? (
-            <text>
-              <span fg="green">Last: </span>
-              <span>{lastAction}</span>
-            </text>
-          ) : null}
-        </box>
-
-        {commandError ? (
-          <box marginTop={1} borderStyle="single" borderColor="red" padding={0}>
-            <text>
-              <span fg="red">{commandError}</span>
-            </text>
-          </box>
-        ) : null}
-
-        {commandOutput ? (
+        {appState === "viewing" && (
           <box
-            marginTop={1}
+            flexGrow={1}
+            overflow="scroll"
             borderStyle="single"
             borderColor="#333"
             padding={0}
           >
             <text>
-              <span fg={outputColor}>{commandOutput}</span>
+              <span fg={viewingColor}>{viewingOutput}</span>
             </text>
+          </box>
+        )}
+
+        <box flexDirection="row" marginTop={1} justifyContent="center" gap={2}>
+          <box
+            borderStyle="single"
+            borderColor="red"
+            padding={0}
+            justifyContent="center"
+            onMouseDown={() => {
+              renderer.destroy();
+            }}
+          >
+            <text>
+              <span fg="red">[q] Exit</span>
+            </text>
+          </box>
+          <box
+            borderStyle="single"
+            borderColor={appState === "viewing" ? "red" : "#333"}
+            padding={0}
+            justifyContent="center"
+            onMouseDown={() => {
+              if (appState === "viewing") {
+                setAppState("menu");
+              }
+            }}
+          >
+            <text>
+              <span fg={appState === "viewing" ? "red" : "#333"}>[b] Back</span>
+            </text>
+          </box>
+        </box>
+
+        {hoveredDesc || lastAction ? (
+          <box
+            marginTop={1}
+            flexDirection="column"
+            borderStyle="single"
+            borderColor="#333"
+            padding={0}
+          >
+            {hoveredDesc ? (
+              <text>
+                <span fg="yellow">{hoveredDesc}</span>
+              </text>
+            ) : null}
+            {lastAction ? (
+              <text>
+                <span fg="green">Last: </span>
+                <span>{lastAction}</span>
+              </text>
+            ) : null}
           </box>
         ) : null}
       </box>

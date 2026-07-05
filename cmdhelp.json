@@ -10,7 +10,7 @@
       "cmd": "ls -aD $ThisDir",
       "color": "cyan",
       "description": "List all files and directories",
-      "mode": "stay",
+      "mode": "exit",
       "shortcut": "l"
     },
     {
