@@ -7,7 +7,7 @@
   "commands": [
     {
       "name": "List Directories",
-      "cmd": "ls -aD $ThisDir",
+      "cmd": "/usr/bin/ls -d --color=auto */ .*/",
       "color": "cyan",
       "description": "List all files and directories",
       "mode": "exit",

@@ -33,6 +33,8 @@ const renderer = await createCliRenderer({
   maxFps: 60,
   enableMouseMovement: true,
   exitOnCtrlC: false,
+  clearOnShutdown: false,
+  backgroundColor: "transparent",
   exitSignals: [
     "SIGTERM",
     "SIGQUIT",
@@ -115,6 +117,7 @@ function executeMenuOption(
   }
 
   if (menuOpt.mode === "exit") {
+    stdout.write("\x1B[27;1H\x1B[0J");
     renderer.destroy();
     stdout.write(result.value);
     return;
@@ -202,6 +205,7 @@ function App() {
       shift: boolean;
     }) => {
       if (key.ctrl && key.name === "q") {
+        stdout.write("\x1B[27;1H\x1B[0J");
         renderer.destroy();
         return;
       }
@@ -218,6 +222,7 @@ function App() {
       if (appStateRef.current === "viewing") return;
 
       if (key.name === "q") {
+        stdout.write("\x1B[27;1H\x1B[0J");
         renderer.destroy();
         return;
       }
@@ -270,108 +275,97 @@ function App() {
 
   return (
     <box
-      alignItems="center"
-      position="absolute"
-      bottom={0}
-      overflow="hidden"
-      marginBottom={1}
-      paddingLeft={H_PADDING}
-      paddingRight={H_PADDING}
+      flexDirection="column"
+      padding={1}
+      width={contentWidth}
+      marginTop={1}
+      marginLeft={H_PADDING}
+      marginRight={H_PADDING}
+      alignSelf="center"
     >
-      <box
-        flexDirection="column"
-        borderStyle="rounded"
-        borderColor="#555"
-        title={TITLE}
-        titleColor="cyan"
-        padding={1}
-        width={contentWidth}
-      >
-        {appState === "menu" && (
-          <select
-            focused
-            flexGrow={1}
-            overflow="scroll"
-            height={SELECT_HEIGHT * 2}
-            options={menuOptions.map((o: MenuOption) => ({
-              name: o.name,
-              value: o.value,
-              description: o.description,
-            }))}
-            onSelect={handleSelect}
-            onChange={handleChange}
-            showDescription={true}
-            showScrollIndicator={true}
-          />
-        )}
+      {appState === "menu" && (
+        <select
+          focused
+          overflow="scroll"
+          height={SELECT_HEIGHT * 2}
+          options={menuOptions.map((o: MenuOption) => ({
+            name: o.name,
+            value: o.value,
+            description: o.description,
+          }))}
+          onSelect={handleSelect}
+          onChange={handleChange}
+          showDescription={true}
+          showScrollIndicator={true}
+        />
+      )}
 
-        {appState === "viewing" && (
-          <box
-            flexGrow={1}
-            overflow="scroll"
-            borderStyle="single"
-            borderColor="#333"
-            padding={0}
-          >
-            <text>
-              <span fg={viewingColor}>{viewingOutput}</span>
-            </text>
-          </box>
-        )}
-
-        <box flexDirection="row" marginTop={1} justifyContent="center" gap={2}>
-          <box
-            borderStyle="single"
-            borderColor="red"
-            padding={0}
-            justifyContent="center"
-            onMouseDown={() => {
-              renderer.destroy();
-            }}
-          >
-            <text>
-              <span fg="red">[q] Exit</span>
-            </text>
-          </box>
-          <box
-            borderStyle="single"
-            borderColor={appState === "viewing" ? "red" : "#333"}
-            padding={0}
-            justifyContent="center"
-            onMouseDown={() => {
-              if (appState === "viewing") {
-                setAppState("menu");
-              }
-            }}
-          >
-            <text>
-              <span fg={appState === "viewing" ? "red" : "#333"}>[b] Back</span>
-            </text>
-          </box>
+      {appState === "viewing" && (
+        <box
+          overflow="scroll"
+          borderStyle="single"
+          borderColor="#333"
+          padding={0}
+        >
+          <text>
+            <span fg={viewingColor}>{viewingOutput}</span>
+          </text>
         </box>
+      )}
 
-        {hoveredDesc || lastAction ? (
-          <box
-            marginTop={1}
-            flexDirection="column"
-            borderStyle="single"
-            borderColor="#333"
-            padding={0}
-          >
-            {hoveredDesc ? (
-              <text>
-                <span fg="yellow">{hoveredDesc}</span>
-              </text>
-            ) : null}
-            {lastAction ? (
-              <text>
-                <span fg="green">Last: </span>
-                <span>{lastAction}</span>
-              </text>
-            ) : null}
-          </box>
-        ) : null}
+      <box flexDirection="row" marginTop={1} justifyContent="center" gap={2}>
+        <box
+          borderStyle="single"
+          borderColor="red"
+          padding={0}
+          justifyContent="center"
+          onMouseDown={() => {
+            stdout.write("\x1B[27;1H\x1B[0J");
+            renderer.destroy();
+          }}
+        >
+          <text>
+            <span fg="red">[q] Exit</span>
+          </text>
+        </box>
+        <box
+          borderStyle="single"
+          borderColor={appState === "viewing" ? "red" : "#333"}
+          padding={0}
+          justifyContent="center"
+          onMouseDown={() => {
+            if (appState === "viewing") {
+              setAppState("menu");
+            }
+          }}
+        >
+          <text>
+            <span fg={appState === "viewing" ? "red" : "#333"}>[b] Back</span>
+          </text>
+        </box>
       </box>
+
+      {hoveredDesc || lastAction ? (
+        <box
+          marginTop={1}
+          flexDirection="column"
+          borderStyle="single"
+          borderColor="#333"
+          padding={0}
+        >
+          {hoveredDesc ? (
+            <text>
+              <span fg="yellow">{hoveredDesc}</span>
+            </text>
+          ) : null}
+          {lastAction ? (
+            <text>
+              <span fg="green">Last: </span>
+              <span>{lastAction}</span>
+            </text>
+          ) : null}
+        </box>
+      ) : null}
     </box>
   );
 }
