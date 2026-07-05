@@ -1,0 +1,31 @@
+{
+  "$schema": "./cmdhelp.schema.json",
+  "variables": {
+    "ThisDir": { "type": "cwd" },
+    "GitBranch": { "type": "exec", "cmd": "git branch --show-current 2>/dev/null || echo N/A" }
+  },
+  "commands": [
+    {
+      "name": "List Directories",
+      "cmd": "ls -aD $ThisDir",
+      "color": "cyan",
+      "description": "List all files and directories",
+      "mode": "stay",
+      "shortcut": "l"
+    },
+    {
+      "name": "Open VSCode",
+      "cmd": "code $ThisDir",
+      "description": "Open current directory in VSCode",
+      "mode": "exit",
+      "shortcut": "v"
+    },
+    {
+      "name": "Open NeoVim",
+      "cmd": "nvim $ThisDir",
+      "description": "Open current directory in NeoVim",
+      "mode": "exit",
+      "shortcut": "n"
+    }
+  ]
+}

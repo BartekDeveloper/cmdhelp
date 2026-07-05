@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/cmdhelp/cmdhelp/blob/main/cmdhelp.schema.json",
+  "title": "CmdHelp Configuration",
+  "description": "Configuration file for CmdHelp terminal UI command launcher.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema reference for editor autocompletion."
+    },
+    "variables": {
+      "type": "object",
+      "description": "Named variables available for $VarName substitution in commands.",
+      "additionalProperties": {
+        "$ref": "#/definitions/VariableDef"
+      }
+    },
+    "commands": {
+      "type": "array",
+      "description": "Ordered list of menu commands.",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/CommandDef"
+      }
+    }
+  },
+  "required": ["commands"],
+  "definitions": {
+    "VariableDef": {
+      "description": "How to resolve a named variable.",
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Resolves to the current working directory.",
+          "properties": {
+            "type": { "const": "cwd" }
+          },
+          "required": ["type"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Resolves to an environment variable.",
+          "properties": {
+            "type": { "const": "env" },
+            "key": {
+              "type": "string",
+              "description": "The environment variable name."
+            }
+          },
+          "required": ["type", "key"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Resolves to the stdout of a shell command.",
+          "properties": {
+            "type": { "const": "exec" },
+            "cmd": {
+              "type": "string",
+              "description": "Shell command to execute."
+            }
+          },
+          "required": ["type", "cmd"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CommandDef": {
+      "description": "A single menu item.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name in the menu.",
+          "minLength": 1
+        },
+        "cmd": {
+          "type": "string",
+          "description": "Shell command string. $VarName references are substituted before execution.",
+          "minLength": 1
+        },
+        "color": {
+          "type": "string",
+          "description": "ANSI color name for output display.",
+          "enum": [
+            "black", "red", "green", "yellow", "blue",
+            "magenta", "cyan", "white", "gray",
+            "brightRed", "brightGreen", "brightYellow",
+            "brightBlue", "brightMagenta", "brightCyan"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Hover description shown in the status area."
+        },
+        "mode": {
+          "type": "string",
+          "description": "Execution mode: 'exit' closes TUI, 'stay' keeps it open.",
+          "enum": ["exit", "stay"]
+        },
+        "shortcut": {
+          "type": "string",
+          "description": "Single-key keyboard shortcut (e.g. 'l', 'v', 'n'). Must be unique across commands. 'q' is reserved for Ctrl+Q quit.",
+          "pattern": "^[a-zA-Z0-9]$",
+          "minLength": 1,
+          "maxLength": 1
+        }
+      },
+      "required": ["name", "cmd", "mode"],
+      "additionalProperties": false
+    }
+  }
+}

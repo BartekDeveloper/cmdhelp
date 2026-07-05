@@ -1,182 +1,270 @@
-import { useState } from "react";
-import { createCliRenderer, TextAttributes, Select } from "@opentui/core";
-import { createRoot, type SelectProps } from "@opentui/react";
-import { stdout } from "bun";
-import { spawnSync } from "node:child_process";
+/**
+ * @file index.tsx
+ * @brief Main entry point for the CmdHelp terminal UI.
+ *
+ * Initializes the OpenTUI renderer, loads configuration, resolves
+ * variables, and renders the interactive command menu with keyboard
+ * shortcuts and responsive layout.
+ */
 
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { createCliRenderer } from "@opentui/core";
+import { createRoot, useTerminalDimensions } from "@opentui/react";
+import { stdout } from "bun";
+import { loadConfig } from "./config";
+import { resolveVariable, executeCommand } from "./builtins";
+import type { AppConfig, VariableDef } from "./types";
+
+/** @brief Application title displayed in the TUI border. */
+const TITLE = "CmdHelp";
+
+/** @brief Number of commands visible in the select without scrolling. */
+const VISIBLE_COMMANDS = 6;
+
+/** @brief Maximum content width to prevent stretching on ultra-wide terminals. */
+const MAX_WIDTH = 120;
+
+/** @brief Horizontal padding on each side (total 4 cols). */
+const H_PADDING = 2;
+
+/** @brief Renderer instance — global, created at module level via top-level await. */
 const renderer = await createCliRenderer({
   screenMode: "split-footer",
-  footerHeight: 20,
+  footerHeight: 16,
   maxFps: 60,
-  width: 40,
   enableMouseMovement: true,
-  exitOnCtrlC: true,
+  exitOnCtrlC: false,
   exitSignals: [
     "SIGTERM",
-    "SIGINT",
     "SIGQUIT",
     "SIGHUP",
     "SIGABRT",
     "SIGBREAK",
     "SIGPIPE",
-    "SIGBUS"
+    "SIGBUS",
   ],
-  onDestroy: () => "Leaving..."
+  onDestroy: () => "Bye!",
 });
 
-type Anything     = any      | any[];
-type AnyOrNothing = Anything | undefined;
-type ErrType      = string   | number;
-
-type Result<T> = 
-  | { ok: true;  value: T;       error: undefined } 
-  | { ok: false; error: ErrType; value: undefined };
-
-type VariableMap = { [key: string]: () => Result<any> };
-type FunctionMap = { [key: string]: (...args: any[]) => Result<any> };
-
-type ExecutionContext = {
-  varMap: VariableMap;
-  funMap: FunctionMap;
+/**
+ * @brief Internal menu option type used by the select component.
+ *
+ * @details
+ * Extends the config's CommandDef with UI-specific fields like
+ * `cmdColor` and `shortcut`. Exit is NOT included — it's rendered
+ * separately as a fixed element below the select.
+ */
+type MenuOption = {
+  /** Display name in the menu (includes shortcut prefix). */
+  name: string;
+  /** Shell command string. */
+  value: string;
+  /** Hover description text. */
+  description: string;
+  /** ANSI color name for output display. */
+  cmdColor: string;
+  /** Execution mode: `"exit"` or `"stay"`. */
+  mode: "exit" | "stay";
+  /** Single-key shortcut (e.g. `"l"`), or empty string if none. */
+  shortcut: string;
 };
 
 /**
- * Single, unified WrapInResult function.
- * If the first argument is a function, it executes it safely.
- * Otherwise, it wraps the raw value based on the `isErr` flag.
+ * @brief Build command menu options from the application configuration.
+ *
+ * @param config The loaded application configuration.
+ * @return Array of `MenuOption` items (commands only, no Exit).
+ *
+ * @details
+ * Converts each `CommandDef` from the config into a `MenuOption`.
+ * Menu names include shortcut prefixes when available (e.g. `[l] List Directories`).
+ * Exit is NOT included — it's rendered as a separate fixed element.
  */
-function WrapInResult<T>(
-  target: (() => T) | T | ErrType, 
-  isErr: boolean = false
-): Result<T> {
-  if (typeof target === 'function') {
-    try {
-      const result = (target as () => T)();
-      return {
-        ok: true,
-        value: result,
-        error: undefined
-      } as Result<T>;
-    
-    } catch (e: any) {
-      return {
-        ok: false,
-        error: e.message || "Execution failed",
-        value: undefined
-      } as Result<T>;
-    }
+function buildMenuOptions(config: AppConfig): MenuOption[] {
+  const options: MenuOption[] = [];
+
+  for (const cmd of config.commands) {
+    const sc = cmd.shortcut ?? "";
+    const prefix = sc ? `[${sc}]` : "   ";
+    options.push({
+      name: `${prefix} ${cmd.name}`,
+      value: cmd.cmd,
+      description: cmd.description ?? "",
+      cmdColor: cmd.color ?? "white",
+      mode: cmd.mode,
+      shortcut: sc,
+    });
   }
 
-  return {
-    ok:    !isErr,
-    value: !isErr ? target as T       : undefined,
-    error: isErr  ? target as ErrType : undefined
-  } as Result<T>;
+  return options;
 }
 
 /**
- * Parses and executes a command string.
- * It recursively evaluates arguments if they are variables or inner commands.
+ * @brief Execute a command menu option.
+ *
+ * @param menuOpt The menu option to execute.
+ * @param resolvedVars Resolved variable map for substitution.
+ * @param setLastAction State setter for last action display.
+ * @param setCommandError State setter for error display.
+ * @param setCommandOutput State setter for output display.
+ * @param setOutputColor State setter for output color.
  */
-function parseAndExecute(input: string, ctx: ExecutionContext): Result<any> {
-  const cleanInput = input.trim();
+function executeMenuOption(
+  menuOpt: MenuOption,
+  resolvedVars: Record<string, string>,
+  setLastAction: (v: string) => void,
+  setCommandError: (v: string) => void,
+  setCommandOutput: (v: string) => void,
+  setOutputColor: (v: string) => void,
+) {
+  setLastAction(menuOpt.name);
 
-  if (cleanInput.startsWith('$')) {
-    const varName = cleanInput.slice(1);
-    const varFn = ctx.varMap[varName];
-    if (!varFn) return WrapInResult(`Variable '${varName}' not found`, true);
-    return varFn();
+  const result = executeCommand(menuOpt.value, resolvedVars);
+
+  if (!result.ok) {
+    setCommandError(result.error);
+    setCommandOutput("");
+    return;
   }
 
-  if (cleanInput.startsWith('&')) {
-    const arrowIndex = cleanInput.indexOf('<-');
-    
-    let commandPart = arrowIndex === -1 ? cleanInput : cleanInput.substring(0, arrowIndex);
-    const argumentPart = arrowIndex === -1 ? '' : cleanInput.substring(arrowIndex);
+  setCommandError("");
+  setCommandOutput(result.value);
+  setOutputColor(menuOpt.cmdColor);
 
-    const cmdName = commandPart.replace(/[&;]/g, '').trim();
-    const cmdFn = ctx.funMap[cmdName];
-    if (!cmdFn) return WrapInResult(`Command '${cmdName}' not found`, true);
-
-    let args: any[] = [];
-    if (argumentPart) {
-      const rawArgs = argumentPart.split('<-').map(s => s.trim()).filter(Boolean);
-
-      for (let rawArg of rawArgs) {
-        if (rawArg.endsWith(';')) rawArg = rawArg.slice(0, -1);
-
-        if (rawArg.startsWith('&') || rawArg.startsWith('$')) {
-          const evalResult = parseAndExecute(rawArg, ctx);
-          if (!evalResult.ok) return evalResult; // Bubble up nested errors
-          args.push(evalResult.value);
-        
-        } else {
-          args.push(rawArg);
-        }
-      }
-    }
-
-    return cmdFn(...args);
+  if (menuOpt.mode === "exit") {
+    renderer.destroy();
+    stdout.write(result.value);
+    return;
   }
-
-  return WrapInResult(cleanInput);
 }
 
+/**
+ * @brief Root React component for the CmdHelp TUI.
+ *
+ * @details
+ * - Loads config via `useMemo(() => loadConfig(), [])`.
+ * - Resolves all variables once at mount.
+ * - Registers Ctrl+Q global quit handler and shortcut key handlers.
+ * - Renders a `<select>` for commands + a fixed Exit button below it.
+ * - Select shows 6 commands without scrolling.
+ * - Exit is always visible at the bottom, outside the scrollable area.
+ * - Width is responsive to terminal size with horizontal padding.
+ */
 function App() {
-  const varMap: VariableMap = {
-    "ThisDir": () => WrapInResult(process.cwd),
-  };
-  
-  const funMap: FunctionMap = {
-    "listDirs": (...args: any[]) => {
-      const targetDir = args[0] || ".";
-      
-      const child = spawnSync("ls", ["-aD"]);
+  const config = useMemo(() => loadConfig(), []);
+  const { width: termWidth } = useTerminalDimensions();
 
-      return WrapInResult<string>(child.stdout.toString());
-    },
-
-    "vscode": (...args: any[]) => {
-      const targetDir = args[0] || ".";
-      
-      const child = spawnSync("code", [targetDir]);
-      return WrapInResult<null>(null);
-    },
-
-    "nvim": (...args: any[]) => {
-      const targetDir = args[0] || ".";
-      
-      const child = spawnSync("nvim", [targetDir]);
-      return WrapInResult<null>(null);
+  const resolvedVars = useMemo(() => {
+    const vars: Record<string, string> = {};
+    if (config.variables) {
+      for (const [name, def] of Object.entries(config.variables) as [
+        string,
+        VariableDef,
+      ][]) {
+        const result = resolveVariable(name, def);
+        vars[name] = result.ok ? result.value : "";
+      }
     }
-  };
+    return vars;
+  }, [config]);
 
-  const ctx = { varMap, funMap };
+  const menuOptions = useMemo(() => buildMenuOptions(config), [config]);
 
-  const [lastAction, setLastAction] = useState<string>("");
-  const [hoveredAction, setHoveredAction] = useState<string>("");
-
-  const handleSelect = (i: number, opt: SelectProps<string>) => {
-    const name = opt?.name ?? "";
-    const value = opt?.value ?? "";
-    const description = opt?.description ?? "";
-  
-    if(name == "Exit") {
-      renderer.destroy();
+  const shortcutMap = useMemo(() => {
+    const map = new Map<string, MenuOption>();
+    for (const opt of menuOptions) {
+      if (opt.shortcut) {
+        map.set(opt.shortcut.toLowerCase(), opt);
+      }
     }
+    return map;
+  }, [menuOptions]);
 
-    setLastAction(name + ": " + value + "\n" + description);
+  const [lastAction, setLastAction] = useState("");
+  const [hoveredDesc, setHoveredDesc] = useState("");
+  const [commandOutput, setCommandOutput] = useState("");
+  const [commandError, setCommandError] = useState("");
+  const [outputColor, setOutputColor] = useState("white");
 
-    const result = parseAndExecute(value, ctx);
-    if (!result.ok) setHoveredAction(result.error);
+  const resolvedVarsRef = useRef(resolvedVars);
+  resolvedVarsRef.current = resolvedVars;
 
-    if(value != "" && result.ok) {
-      renderer.destroy();
-    }
+  const menuOptionsRef = useRef(menuOptions);
+  menuOptionsRef.current = menuOptions;
 
-    stdout.write(result.value);
+  const shortcutMapRef = useRef(shortcutMap);
+  shortcutMapRef.current = shortcutMap;
 
-  }
+  const setLastActionRef = useRef(setLastAction);
+  setLastActionRef.current = setLastAction;
+  const setCommandErrorRef = useRef(setCommandError);
+  setCommandErrorRef.current = setCommandError;
+  const setCommandOutputRef = useRef(setCommandOutput);
+  setCommandOutputRef.current = setCommandOutput;
+  const setOutputColorRef = useRef(setOutputColor);
+  setOutputColorRef.current = setOutputColor;
+
+  useEffect(() => {
+    const handler = (key: {
+      ctrl: boolean;
+      name: string;
+      meta: boolean;
+      shift: boolean;
+    }) => {
+      if (key.ctrl && key.name === "q") {
+        renderer.destroy();
+        return;
+      }
+
+      if (key.ctrl || key.meta || key.shift) return;
+      if (key.name.length !== 1) return;
+
+      if (key.name.toLowerCase() === "q") {
+        renderer.destroy();
+        return;
+      }
+
+      const sc = shortcutMapRef.current.get(key.name.toLowerCase());
+      if (sc) {
+        executeMenuOption(
+          sc,
+          resolvedVarsRef.current,
+          setLastActionRef.current,
+          setCommandErrorRef.current,
+          setCommandOutputRef.current,
+          setOutputColorRef.current,
+        );
+      }
+    };
+
+    renderer.keyInput.on("keypress", handler);
+    return () => {
+      renderer.keyInput.removeListener("keypress", handler);
+    };
+  }, []);
+
+  const handleSelect = useCallback((_i: number, _opt: unknown) => {
+    const idx = (_i as number) ?? 0;
+    const menuOpt = menuOptionsRef.current[idx];
+    if (!menuOpt) return;
+
+    executeMenuOption(
+      menuOpt,
+      resolvedVarsRef.current,
+      setLastActionRef.current,
+      setCommandErrorRef.current,
+      setCommandOutputRef.current,
+      setOutputColorRef.current,
+    );
+  }, []);
+
+  const handleChange = useCallback((_i: number, _opt: unknown) => {
+    const idx = (_i as number) ?? 0;
+    const menuOpt = menuOptionsRef.current[idx];
+    setHoveredDesc(menuOpt?.description ?? "");
+  }, []);
+
+  const contentWidth = Math.min(termWidth - H_PADDING * 2, MAX_WIDTH);
 
   return (
     <box
@@ -185,38 +273,92 @@ function App() {
       flexGrow={1}
       overflow="hidden"
       marginTop={1}
-      padding={2}
+      paddingLeft={H_PADDING}
+      paddingRight={H_PADDING}
     >
-      <select
-        focused={true}
-        marginTop={2}
-        overflow="scroll"
-        alignItems="center"
-        justifyContent="center"
-        flexGrow={1}
-        height={8}
-        onSelect={handleSelect}
-        onChange={(i, opt) => setHoveredAction((opt?.name ?? "") + ": " + (opt?.value ?? "") + "\n" + (opt?.description ?? ""))}
-        minWidth={40}
-        options={[
-          { name: "List Directories", value: "&listDirs;<-$ThisDir;", description: "" },
-          { name: "Open VSCode Here", value: "&vscode;<-$ThisDir;",   description: "" },
-          { name: "Open NeoVim Here", value: "&nvim;<-$ThisDir;",     description: "" },
-          { name: "Exit",             value: "",                      description: "" },
-        ]}
-      />
+      <box
+        flexDirection="column"
+        borderStyle="rounded"
+        borderColor="#555"
+        title={TITLE}
+        titleColor="cyan"
+        padding={1}
+        width={contentWidth}
+      >
+        <select
+          focused
+          flexGrow={1}
+          overflow="scroll"
+          height={VISIBLE_COMMANDS}
+          options={menuOptions.map((o: MenuOption) => ({
+            name: o.name,
+            value: o.value,
+            description: o.description,
+          }))}
+          onSelect={handleSelect}
+          onChange={handleChange}
+          showDescription={true}
+          showScrollIndicator={true}
+        />
 
-      <text>Hovered:   {hoveredAction}</text>
-      <text>Sumbitted: {lastAction}</text>
+        <box
+          marginTop={1}
+          borderStyle="single"
+          borderColor="red"
+          padding={0}
+          justifyContent="center"
+          onMouseDown={() => {
+            renderer.destroy();
+          }}
+        >
+          <text>
+            <span fg="red">[q] Exit</span>
+          </text>
+        </box>
+
+        <box
+          marginTop={1}
+          flexDirection="column"
+          borderStyle="single"
+          borderColor="#333"
+          padding={0}
+        >
+          {hoveredDesc ? (
+            <text>
+              <span fg="yellow">{hoveredDesc}</span>
+            </text>
+          ) : null}
+          {lastAction ? (
+            <text>
+              <span fg="green">Last: </span>
+              <span>{lastAction}</span>
+            </text>
+          ) : null}
+        </box>
+
+        {commandError ? (
+          <box marginTop={1} borderStyle="single" borderColor="red" padding={0}>
+            <text>
+              <span fg="red">{commandError}</span>
+            </text>
+          </box>
+        ) : null}
+
+        {commandOutput ? (
+          <box
+            marginTop={1}
+            borderStyle="single"
+            borderColor="#333"
+            padding={0}
+          >
+            <text>
+              <span fg={outputColor}>{commandOutput}</span>
+            </text>
+          </box>
+        ) : null}
+      </box>
     </box>
   );
 }
-
-/* Commands */
-/*
- * &Command1;<-$Arg1
- * &Command1;<-$Arg1,<-$Arg2,<-$Arg3,<-&Command2,<-&Command3;
- *
-*/
 
 createRoot(renderer).render(<App />);
